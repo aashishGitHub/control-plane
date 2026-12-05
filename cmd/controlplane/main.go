@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,15 +16,18 @@ import (
 )
 
 func main() {
+	apiOnly := flag.Bool("api-only", false, "run the HTTP API without RabbitMQ or background task processing")
+	flag.Parse()
+
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if err := run(log, *apiOnly); err != nil {
 		log.Error("fatal", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+func run(log *slog.Logger, apiOnly bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -33,12 +37,6 @@ func run(log *slog.Logger) error {
 	}
 	defer store.Close()
 
-	broker := app.NewBroker(env("AMQP_URL", "amqp://tenants:tenants@localhost:5672/"), log)
-	defer broker.Close()
-	if err := broker.Declare(); err != nil {
-		return err
-	}
-
 	svc := app.NewService(store, log)
 	server := &http.Server{
 		Addr:              env("HTTP_ADDR", ":8080"),
@@ -47,21 +45,30 @@ func run(log *slog.Logger) error {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(2)
-
-	relay := app.NewRelay(store, broker, log)
-	go func() {
-		defer wg.Done()
-		relay.Run(ctx)
-	}()
-
-	consumer := app.NewConsumer(svc, log)
-	go func() {
-		defer wg.Done()
-		if err := broker.Consume(ctx, app.UpdatesQueue, 4, consumer.Handle); err != nil {
-			log.Error("consumer stopped", "error", err)
+	if apiOnly {
+		log.Info("API-only mode enabled; deploy tasks stay queued")
+	} else {
+		broker := app.NewBroker(env("AMQP_URL", "amqp://tenants:tenants@localhost:5672/"), log)
+		defer broker.Close()
+		if err := broker.Declare(); err != nil {
+			return err
 		}
-	}()
+
+		wg.Add(2)
+		relay := app.NewRelay(store, broker, log)
+		go func() {
+			defer wg.Done()
+			relay.Run(ctx)
+		}()
+
+		consumer := app.NewConsumer(svc, log)
+		go func() {
+			defer wg.Done()
+			if err := broker.Consume(ctx, app.UpdatesQueue, 4, consumer.Handle); err != nil {
+				log.Error("consumer stopped", "error", err)
+			}
+		}()
+	}
 
 	go func() {
 		log.Info("http listening", "addr", server.Addr)

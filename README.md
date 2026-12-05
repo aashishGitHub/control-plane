@@ -4,8 +4,7 @@ A small asynchronous control plane for tenant provisioning. Creating, updating o
 destroying a tenant returns immediately with a task; a worker does the "slow work"
 and reports back over RabbitMQ.
 
-The whole implementation is about 1,700 lines of Go (plus tests) and two tables.
-Everything runs with Docker Compose, so you do not need Go installed to try it.
+Run the API directly with Go and PostgreSQL. RabbitMQ is used for the full worker lifecycle.
 
 ## What it demonstrates
 
@@ -60,14 +59,18 @@ Everything runs with Docker Compose, so you do not need Go installed to try it.
 The control plane and the worker are separate binaries built from one module. The
 control plane also runs the relay and the update consumer.
 
-## Run it
+## Run the API
+
+Use Go 1.25 and a running PostgreSQL instance. Create an empty local database
+for the project, then set its connection URL. The API applies the schema at startup.
 
 ```sh
-docker compose up --build -d --wait
+export DATABASE_URL='postgres://tenants:tenants@localhost:5432/tenants?sslmode=disable'
+go run ./cmd/controlplane --api-only
 ```
 
-That starts Postgres, RabbitMQ, the control plane on <http://localhost:8080> and
-one worker. Then create a tenant:
+Set environment variables with `$env:DATABASE_URL = '...'` in PowerShell.
+The sample URL uses local development credentials. Create a tenant:
 
 ```sh
 curl -s -X POST localhost:8080/v1/tenants \
@@ -75,8 +78,15 @@ curl -s -X POST localhost:8080/v1/tenants \
   -d '{"slug":"acme","name":"Acme Inc"}'
 ```
 
-The response is `202` with `{"tenant": ..., "task": ...}`. Within a second or two
-the tenant becomes `active`:
+The API returns `202` with the tenant and deploy task.
+In API-only mode, the task stays queued and the tenant stays in `provisioning`.
+
+## Run the full lifecycle
+
+Start local RabbitMQ and set `AMQP_URL` in both terminals. Run
+`go run ./cmd/controlplane` in one terminal and `go run ./cmd/worker` in the other.
+The worker will pick up queued tasks, and a successful deploy moves the tenant
+to `active`. Check the result:
 
 ```sh
 curl -s localhost:8080/v1/tenants/<tenant-id>
@@ -92,16 +102,13 @@ curl -s -X PATCH localhost:8080/v1/tenants/<tenant-id> \
 curl -s -X DELETE localhost:8080/v1/tenants/<tenant-id>
 ```
 
-Run the quality gates (gofmt, `go vet`, `go test -race`, including live-stack
-integration tests) in a container:
+## Checks
 
-```sh
-docker compose --profile tools run --rm --build check
-```
-
-Stop everything, keeping data, with `docker compose down`; add `-v` to drop the
-volumes too. RabbitMQ's management UI is at <http://localhost:15672>
-(`tenants` / `tenants`).
+Run `go test ./...`.
+For the full integration suite, set `API_URL=http://localhost:8080` and
+`AMQP_URL` with the full stack running. On systems with POSIX shell and a Go race
+detector toolchain, `sh scripts/check.sh` also checks formatting and runs vet and
+race tests.
 
 ## API
 
@@ -188,7 +195,7 @@ confirmed, so a worker crash redelivers the task instead of losing it.
 ## Worker simulation
 
 ```sh
-docker compose run --rm worker --fail-rate=0.3
+go run ./cmd/worker --fail-rate=0.3
 ```
 
 | Flag            | Default | Meaning                                    |
@@ -203,14 +210,13 @@ Good things to try on camera:
 
 ```sh
 # Duplicates and out-of-order updates: tenant still ends active, version bumps once.
-docker compose run --rm worker --duplicate --reorder
+go run ./cmd/worker --duplicate --reorder
 
 # Failure path: tenant becomes failed, DELETE still works from failed.
-docker compose run --rm worker --fail-rate=1
+go run ./cmd/worker --fail-rate=1
 ```
 
-(The `worker` service already runs; `docker compose run` starts an extra
-one-off worker, which is the easiest way to change flags without editing files.)
+Stop the current worker before restarting it with different flags so it handles the next task.
 
 ## Decisions and trade-offs
 
@@ -243,12 +249,10 @@ internal/app/
   http.go                    routes and error mapping
   broker.go                  queues, publisher confirms, relay
   consumer.go                retries and dead-lettering
-  schema.sql                 two tables and indexes
+  schema.sql                 tables and indexes
   model_test.go              unit tests
   integration_test.go        live-stack tests (skipped without API_URL)
 scripts/check.sh             gofmt + vet + test -race
-compose.yaml                 the whole stack and the check profile
-Dockerfile                   one image, two binaries
 ```
 
 ## If I had another day

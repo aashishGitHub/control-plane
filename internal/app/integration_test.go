@@ -22,7 +22,7 @@ var apiBase = os.Getenv("API_URL")
 func requireStack(t *testing.T) {
 	t.Helper()
 	if apiBase == "" {
-		t.Skip("set API_URL; run docker compose --profile tools run --rm --build check")
+		t.Skip("set API_URL to a running control plane with PostgreSQL, RabbitMQ, and a worker")
 	}
 }
 

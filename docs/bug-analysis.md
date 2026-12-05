@@ -1,4 +1,4 @@
-﻿# Bug Analysis and Prevention
+# Bug Analysis and Prevention
 
 **Companion to:** `docs/interview-notes.md`. That file explains the system. This file explains how each bug was found, how to prove it, and how to stop the whole class from coming back.
 **Repo read:** `tenant-control-plane-go`, commit `6b161b1`.
@@ -26,7 +26,7 @@ Each rung is cheaper and faster than the one above it. A bug found at rung 1 cos
 | 1 | Code review question | Reasoning errors, missing deadlines, wrong flags | minutes | before merge |
 | 2 | Static analysis | Known shapes: missing `cancel`, context misuse, ignored errors | one config | seconds, in CI |
 | 3 | Unit test with a fake | Bounded time, duplicate delivery, error paths | an interface | seconds, in CI |
-| 4 | Integration and fault injection | Real broker behaviour, DLQ, redelivery | a compose profile | minutes, in CI |
+| 4 | Integration and fault injection | Real broker behaviour, DLQ, redelivery | a running local test stack | minutes, in CI |
 | 5 | Production telemetry | Everything you did not imagine | a metric and an alert | minutes to hours, after impact |
 
 The rule: **rung 0 beats rung 5 every time.** A check that depends on a human remembering something is not a control. A check that depends on a compiler or a type is a control.
@@ -284,12 +284,7 @@ Seed the mismatch, publish the terminal update, assert `ApplyUpdate` returns an 
 
 **Prove it**
 
-```powershell
-docker compose up -d
-# create a tenant, then kill the worker while it holds the task
-docker kill -s KILL tenant-control-plane-worker-1
-docker compose stop worker
-```
+Start the full lifecycle as described in the README. Create a tenant, then force-stop the local worker process while it holds the task.
 
 Wait. The task stays non-terminal and the tenant stays `provisioning`. Start the worker again and it recovers, because RabbitMQ redelivers. Leave it stopped and the tenant never moves.
 
@@ -754,7 +749,7 @@ Order matters, because a slow pipeline gets bypassed.
 | 1. Format | 2 s | `gofmt -l .` | style, merge noise |
 | 2. Vet and lint | 15 s | `go vet ./...` + `golangci-lint run` | B7, B9 partly, ignored errors |
 | 3. Unit and fault tests | 10 s | `go test -race ./...` including the fake publisher suite | B1, B2 logic, B11 |
-| 4. Integration | 90 s | `docker compose --profile tools run --rm check` | real broker, duplicates, DLQ |
+| 4. Integration | 90 s | `go test ./... with the local stack and API_URL and AMQP_URL set` | real broker, duplicates, DLQ |
 | 5. Nightly faults | 10 min | toxiproxy matrix from 3.5 | B1 end to end, B5, B6 |
 | 6. Mutation (weekly) | 20 min | `gremlins unleash ./internal/app` | guards with no failing test |
 
