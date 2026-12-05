@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# The repo is run through Docker, so keep text files LF everywhere.
+* text=auto eol=lf
